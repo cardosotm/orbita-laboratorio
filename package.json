@@ -1,0 +1,1 @@
+{"name":"orbita-laboratorio","private":true,"type":"module","scripts":{"test":"node --test lib/*.test.mjs test/*.test.mjs","build":"node build.mjs","deploy":"npm run build && wrangler deploy"},"dependencies":{"lucide-react":"1.31.0","react":"19.2.6","react-dom":"19.2.6","zod":"3.25.76"},"devDependencies":{"@electric-sql/pglite":"0.6.4","esbuild":"0.28.0","wrangler":"4.92.0"}}
