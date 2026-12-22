@@ -16,9 +16,10 @@ function json(value:any,status=200,cookie?:string){
  return Response.json(value,{status,headers});
 }
 const error=(status:number,msg?:string)=>json({error:msg||messages[status]||'Não foi possível concluir a operação.'},status);
-async function remote(env:any,op:string,p:any){
+async function remote(bindings:any,op:string,p:any){
+ const env={SUPABASE_URL:bindings.SUPABASE_URL?.trim(),SUPABASE_SECRET_KEY:bindings.SUPABASE_SECRET_KEY?.trim()};
  if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(env.SUPABASE_URL)||!env.SUPABASE_SECRET_KEY?.startsWith('sb_secret_'))throw Error();
- const r=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/orbita_demo',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',apikey:env.SUPABASE_SECRET_KEY},body:JSON.stringify({op,p})});
+ const r=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/orbita_demo',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json','User-Agent':'OrbitaWorker/1.0',apikey:env.SUPABASE_SECRET_KEY},body:JSON.stringify({op,p})});
  if(!r.ok)throw Error();
  return r.json();
 }
@@ -89,3 +90,4 @@ export async function serve(req:Request,call:any){
  }
 }
 export default {fetch:(req:Request,env:any)=>serve(req,(op:string,p:any)=>remote(env,op,p))};
+
