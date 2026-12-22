@@ -19,6 +19,9 @@ test('PostgreSQL and Worker integration',async()=>{
  const seed={accounts:['admin','operator'].map((role,i)=>({id:role,name:role,role,username:role,password,lab:i?0:null})),state:{products:[{id:'p',code:'TEST',name:'Teste',minimum:0,stock:[10,12]}],transfers:[],events:[],labs:['A','B']},revision:1};
  assert.ok((await call('seed',seed)).ok);
  assert.equal((await call('seed',seed)).status,409);
+ await pg.exec('reset role');
+ await pg.exec(readFileSync('sql/002.sql','utf8'));
+ await pg.exec('set role service_role');
  const code=await build({entryPoints:['worker.ts'],bundle:true,platform:'browser',format:'esm',write:false});
  const {serve}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));
  function client(){
