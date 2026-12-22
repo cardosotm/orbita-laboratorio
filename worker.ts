@@ -67,9 +67,9 @@ export async function serve(req:Request,call:any){
    const ids=new Set(write?z.array(z.string()).max(100).parse(input.ids):[]);
    const read=await rpc('read',{mark:list.filter(n=>ids.has(n.id)).map(n=>n.id)});
    const seen=new Set(read.ids??[]);
-   return json({userId:user.id,items:list.map(n=>({...n,read:seen.has(n.id)}))});
+   return json({userId:user.id,revision,items:list.map(n=>({...n,read:seen.has(n.id)}))});
   }
-  if(!write)return json({state:visibleState(original,user),revision});
+  if(!write)return json({userId:user.id,state:visibleState(original,user),revision});
   const {action,revision:expected}=inventoryRequest.parse(input);
   if(!allowed(user,action,original))return error(403);
   if(expected!==revision)return error(409);

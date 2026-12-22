@@ -2,9 +2,9 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {Bell,ArrowLeftRight,TriangleAlert,Package,CheckCheck,X} from 'lucide-react';
 
 type Notice={id:string;title:string;detail:string;kind:string;date:string|null;read:boolean;count?:string;request?:string;transfer?:string;lab?:number;code?:string};
-type Props={userId:string;revision:number;date:(d:string)=>string;onSelect:(n:Notice)=>Promise<void>};
+type Props={onRevision:(value:{revision:number})=>void;userId:string;revision:number;date:(d:string)=>string;onSelect:(n:Notice)=>Promise<void>};
 
-export default function Notifications({userId,revision,date,onSelect}:Props){
+export default function Notifications({onRevision,userId,revision,date,onSelect}:Props){
  const [items,setItems]=useState<Notice[]>([]);
  const [open,show]=useState(false);
  const [onlyNew,filter]=useState(false);
@@ -19,18 +19,19 @@ export default function Notifications({userId,revision,date,onSelect}:Props){
    const response=await fetch('/api/notifications',ids?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})}:{cache:'no-store'});
    if(response.status===401)window.dispatchEvent(new Event('orbita-session-expired'));
    if(!response.ok)throw Error();
-   const data=await response.json() as {userId:string;items:Notice[]};
+   const data=await response.json() as {userId:string;revision:number;items:Notice[]};
    if(data.userId!==userId){window.location.reload();return;}
-   if(ticket===seq.current){setItems(data.items);fail(false);}
+   if(ticket===seq.current){setItems(data.items);fail(false);if(Number.isSafeInteger(data.revision))onRevision({revision:data.revision});}
   }catch{if(ticket===seq.current)fail(true);}
- },[userId]);
+ },[userId,onRevision]);
  useEffect(()=>{
   if(busy)return;
   const refresh=()=>{if(!document.hidden)void sync();};
   refresh();
-  const timer=setInterval(refresh,30000);
+  const timer=setInterval(refresh,15000);
+  window.addEventListener('online',refresh);
   document.addEventListener('visibilitychange',refresh);
-  return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refresh);};
+  return ()=>{++seq.current;clearInterval(timer);window.removeEventListener("online",refresh);document.removeEventListener('visibilitychange',refresh);};
  },[sync,revision,busy]);
  useEffect(()=>{
   if(!open)return;

@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useState,useRef} from 'react';
 import {LayoutDashboard,Boxes,ArrowLeftRight,History,Building2,Plus,ArrowUpRight,ArrowDownLeft,Search,X,Check,ChevronRight,Package,Download,RefreshCw,AlertTriangle,LogOut,Orbit} from 'lucide-react';
 import Labs from './components/Labs';
 import {placeName} from '../lib/inventory.mjs';
@@ -29,9 +29,33 @@ function InventoryApp({user,logout}:{user:SessionUser;logout:()=>Promise<void>})
  const can=(action:any)=>allowed(user,action,s);
  const ownLabs=(i:number)=>isAdmin||i===user.lab;
  const [s,S]=useState<any>(initial()),[revision,R]=useState(0),[page,P]=useState('Visão geral'),[lab,L]=useState(isAdmin?-1:user.lab!),[query,Q]=useState(''),[modal,M]=useState<any>(null),[error,E]=useState(''),[busy,B]=useState(false),[loaded,Loaded]=useState(false),[toast,T]=useState(''),[lines,Lines]=useState<any[]>([{product:'',quantity:1}]);
- async function load(){try{const r=await fetch('/api/inventory');const d=await r.json() as {error?:string,state:any,revision:number};if(!r.ok){if(r.status===401)window.dispatchEvent(new Event('orbita-session-expired'));throw Error(d.error);}S(d.state);R(d.revision);Loaded(true);E('');return d.state;}catch(e:any){E(e.message);}}
+ const [signal,notify]=useState({revision:0});
+ const [syncFailed,syncError]=useState(false);
+ const latest=useRef(0);
+ const paused=!!modal||busy||page==='Laboratórios';
+ useEffect(()=>{
+  if(paused||!loaded||signal.revision<=revision)return;
+  const controller=new AbortController();
+  async function refresh(){
+   try{
+    const r=await fetch('/api/inventory',{cache:'no-store',signal:controller.signal});
+    if(r.status===401)window.dispatchEvent(new Event('orbita-session-expired'));
+    if(!r.ok)throw Error();
+    const d=await r.json() as {userId:string;state:any;revision:number};
+    if(controller.signal.aborted)return;
+    if(d.userId!==user.id){window.location.reload();return;}
+    if(!d.state||!Number.isSafeInteger(d.revision)||d.revision<signal.revision)throw Error();
+    if(d.revision<=latest.current)return;
+    latest.current=d.revision;
+    S(d.state);R(d.revision);syncError(false);
+   }catch{if(!controller.signal.aborted)syncError(true);}
+  }
+  void refresh();
+  return ()=>controller.abort();
+ },[signal,revision,paused,loaded,user.id]);
+ async function load(){try{const r=await fetch('/api/inventory');const d=await r.json() as {error?:string,state:any,revision:number};if(!r.ok){if(r.status===401)window.dispatchEvent(new Event('orbita-session-expired'));throw Error(d.error);}if(d.revision<latest.current)return;latest.current=d.revision;S(d.state);R(d.revision);syncError(false);Loaded(true);E('');return d.state;}catch(e:any){E(e.message);}}
  useEffect(()=>{load();},[]);
- async function save(action:any){if(busy)return;B(true);E('');try{const r=await fetch('/api/inventory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,action})});const d=await r.json() as {error?:string,state:any,revision:number};if(!r.ok){if(r.status===401)window.dispatchEvent(new Event('orbita-session-expired'));throw Error(d.error);}S(d.state);R(d.revision);M(null);T('Operação registrada com sucesso.');setTimeout(()=>T(''),4500);}catch(e:any){E(e.message);}finally{B(false);}}
+ async function save(action:any){if(busy)return;B(true);E('');try{const r=await fetch('/api/inventory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,action})});const d=await r.json() as {error?:string,state:any,revision:number};if(!r.ok){if(r.status===401)window.dispatchEvent(new Event('orbita-session-expired'));throw Error(d.error);}latest.current=d.revision;S(d.state);R(d.revision);syncError(false);M(null);T('Operação registrada com sucesso.');setTimeout(()=>T(''),4500);}catch(e:any){E(e.message);}finally{B(false);}}
  function open(type:string,t?:any){E('');Lines([{product:'',quantity:1}]);M({type,t});}
  function exportData(){const u=URL.createObjectURL(new Blob([JSON.stringify({exportedAt:new Date().toISOString(),revision,...s},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=`orbita-estoque-${new Date().toISOString().slice(0,10)}.json`;a.click();URL.revokeObjectURL(u);}
  const [scope,scopeTo]=useState('');
@@ -45,7 +69,7 @@ function InventoryApp({user,logout}:{user:SessionUser;logout:()=>Promise<void>})
  const badge=(status:string)=><span className={`badge ${status==='Concluída'?'green':status==='Com divergência'?'orange':'blue'}`}><span/> {status}</span>;
  function transferRows(list:any[]){return list.length?<div className="tablewrap"><table><thead><tr><th>Transferência / rota</th><th>Retirada por</th><th>Retirada ou separação</th><th>Situação</th><th/></tr></thead><tbody>{list.map(t=><tr key={t.id}><td><b>TR-{String(t.number).padStart(4,'0')}</b><small>{s.labs[t.from]} → {s.labs[t.to]}</small></td><td>{t.carrier||"—"}</td><td>{date(t.pickedAt||t.created)}</td><td>{badge(t.status)}</td><td><button className="textbutton" onClick={()=>open('receive',t)}>Detalhes <ChevronRight size={15}/></button></td></tr>)}</tbody></table></div>:<div className="empty"><ArrowLeftRight/><h3>Nenhuma transferência por aqui</h3><p>Envie produtos entre os laboratórios e acompanhe cada recebimento.</p><button onClick={()=>open('transfer')} disabled={!s.products.length||!loaded}>Criar transferência <ArrowUpRight size={16}/></button></div>;}
  function submit(e:any){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget));const type=modal.type;if(type==='product')save({type:modal.t?'editProduct':'product',product:modal.t?.id,...f,minimum:Number(f.minimum)});if(type==='movement')save({type,...f,lab:Number(f.lab),quantity:Number(f.quantity)});if(type==='transfer')save({type,...f,from:Number(f.from),to:Number(f.to),items:lines.map(i=>({...i,quantity:Number(i.quantity)}))});}
- return <div className="app"><aside><a className="brand" href="/"><span className="brandmark"><Orbit size={27}/></span>órbita<span className="branddot">.</span></a><div className="workspace"><span className="workspaceicon"><Building2 size={19}/></span><div><b>{isAdmin?'Meus laboratórios':s.labs[user.lab!]}</b><small>Gestão de estoque</small></div><span className="online"/></div><p className="navlabel">PRINCIPAL</p><nav>{pages.map((p,i)=>{const Icon=icons[i]||Building2;return <button className={page===p?'selected':''} onClick={()=>{navigate(p);}} key={p}><Icon size={19}/>{p}{p==='Transferências'&&active.length>0&&<span className="count">{active.length}</span>}</button>;})}</nav><div className="sidebarbottom"><div className="connected" hidden={!isAdmin}><span className="online"/><b>Dois estoques. Uma visão.</b><p>Seus laboratórios conectados, do envio ao recebimento.</p></div><button className="textbutton" onClick={logout}><LogOut size={16}/> Sair da conta</button><small>ÓRBITA · GESTÃO DE LABORATÓRIOS</small></div></aside><div className="main"><header><div className="breadcrumb">{isAdmin?'Administração geral':s.labs[user.lab!]} <ChevronRight size={13}/> <b>{page}</b></div><div className="headeractions"><span className="private">{user.name} · {(roles as any)[user.role]}</span><Notifications userId={user.id} revision={revision} date={date} onSelect={async n=>{
+ return <div className="app"><aside><a className="brand" href="/"><span className="brandmark"><Orbit size={27}/></span>órbita<span className="branddot">.</span></a><div className="workspace"><span className="workspaceicon"><Building2 size={19}/></span><div><b>{isAdmin?'Meus laboratórios':s.labs[user.lab!]}</b><small>Gestão de estoque</small></div><span className="online"/></div><p className="navlabel">PRINCIPAL</p><nav>{pages.map((p,i)=>{const Icon=icons[i]||Building2;return <button className={page===p?'selected':''} onClick={()=>{navigate(p);}} key={p}><Icon size={19}/>{p}{p==='Transferências'&&active.length>0&&<span className="count">{active.length}</span>}</button>;})}</nav><div className="sidebarbottom"><div className="connected" hidden={!isAdmin}><span className="online"/><b>Dois estoques. Uma visão.</b><p>Seus laboratórios conectados, do envio ao recebimento.</p></div><button className="textbutton" onClick={logout}><LogOut size={16}/> Sair da conta</button><small>ÓRBITA · GESTÃO DE LABORATÓRIOS</small></div></aside><div className="main"><header><div className="breadcrumb">{isAdmin?'Administração geral':s.labs[user.lab!]} <ChevronRight size={13}/> <b>{page}</b></div><div className="headeractions"><span className="private">{user.name} · {(roles as any)[user.role]}</span><Notifications onRevision={notify} userId={user.id} revision={revision} date={date} onSelect={async n=>{
   const fresh=await load();
   if(!fresh)return;
   if(n.count){navigate('Inventários','',fresh.counts.find((c:any)=>c.id===n.count)?.lab??lab);M({type:'count',id:n.count});}
@@ -56,6 +80,8 @@ function InventoryApp({user,logout}:{user:SessionUser;logout:()=>Promise<void>})
   }else{navigate('Estoque','',n.lab!);Q(n.code!);}
  }}/><button className="avatar"  title="Minha conta" onClick={()=>navigate('Minha conta')}>{user.name.slice(0,2).toUpperCase()}</button><button className="textbutton" onClick={logout}>Sair</button></div></header><main><div className="pagetitle"><div><p className="eyebrow">CONTROLE QUE CONECTA</p><h1>{page}</h1><p>{page==='Ordens de serviço'?'Acompanhe os pedidos de produção e a equipe de cada laboratório.':page==='Inventários'?'Confira o estoque físico e acompanhe os ajustes.':page==='Solicitações'?'Solicite produtos e acompanhe as decisões entre laboratórios.':page==='Laboratórios'?'Configure as unidades e indique onde encontrar cada produto.':page==='Visão geral'?'Saldos atuais e atividade dos laboratórios.':page==='Estoque'?'Produtos e saldos da unidade selecionada.':page==='Transferências'?'Acompanhe o caminho de cada peça, do envio à confirmação.':'Cada movimentação, com responsável, data e motivo.'}</p></div><div className="actions"><button className="secondary iconbutton" title="Atualizar dados" onClick={load}><RefreshCw size={17}/></button><button hidden={(page==='Inventários'&&user.role==='operator')||page==='Histórico'||!basePages.includes(page)||(page==='Estoque'&&!isAdmin)} disabled={!loaded||(page==='Estoque'&&!isAdmin)} onClick={()=>open(page==='Ordens de serviço'?'os':page==='Inventários'?'count':page==='Solicitações'?'request':page==='Estoque'?'product':'transfer')}><Plus size={17}/>{page==='Ordens de serviço'?'Nova OS':page==='Inventários'?'Novo inventário':page==='Solicitações'?'Nova solicitação':page==='Estoque'?'Novo produto':'Nova transferência'}</button></div></div>
  <div className="scopebar"><div className="tabs">{['Todos os laboratórios',...s.labs].map((n:string,i:number)=>(isAdmin||i-1===user.lab)&&<button className={lab===i-1?'active':''} onClick={()=>L(i-1)} key={n}>{i===0?<Building2 size={15}/>:<span className={`labdot lab${i}`}/>} {n}</button>)}</div><span className="timezone">Horário de Brasília</span></div>
+ {syncFailed&&!paused&&<div className="error" role="status">Não foi possível atualizar os dados. Vamos tentar novamente automaticamente.</div>}
+ {signal.revision>revision&&paused&&!busy&&<div className="formhint" role="status">Há alterações em outro dispositivo. Os dados serão atualizados ao fechar a janela ou sair de Laboratórios.</div>}
  {error&&!modal&&<div className="error">{error}  <button className="textbutton" onClick={load}>Atualizar</button></div>}{toast&&<div role="status" className="success"><Check size={17}/>{toast}</div>}
  {page==='Transferências'&&(!scope||scope==='Com divergência')&&active.filter((t:any)=>t.status==='Com divergência').map((t:any)=><div className="error" key={t.id}><b>TR-{String(t.number).padStart(4,'0')} · Divergência em aberto</b> · {s.labs[t.from]} → {s.labs[t.to]} <button className="textbutton" onClick={()=>open('receive',t)}>Ver pendências</button></div>)}
  {scope&&page!=='Solicitações'&&<button className="secondary dash-tag" onClick={()=>scopeTo('')}>{scope} · Limpar filtro <X size={14}/></button>}

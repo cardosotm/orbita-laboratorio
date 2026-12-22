@@ -69,6 +69,12 @@ test('PostgreSQL and Worker integration',async()=>{
  assert.equal((await admin('inventory',mutation)).state.products[0].stock[0],7);
  await admin('inventory',mutation,409);
  assert.equal((await operator('inventory')).revision,2);
+ const alerts=await operator('notifications');
+ assert.equal(alerts.revision,2);
+ assert.equal(alerts.userId,'operator');
+ const updated=await operator('inventory');
+ assert.equal(updated.userId,alerts.userId);
+ assert.deepEqual(updated.state.products[0].stock,[7,null]);
  await admin('notifications',{ids:[]});
  assert.equal(JSON.stringify(await admin('users')).includes('hash'),false);
  await admin('users',{username:'novo',name:'Novo',role:'manager',lab:1,active:true,password});
