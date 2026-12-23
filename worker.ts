@@ -69,25 +69,80 @@ export async function serve(req:Request,call:any){
    const seen=new Set(read.ids??[]);
    return json({userId:user.id,revision,items:list.map(n=>({...n,read:seen.has(n.id)}))});
   }
-  if(!write)return json({userId:user.id,state:visibleState(original,user),revision});
+  if(!write)return json({userId:user.id,state:inventoryView(original,user),revision});
   const {action,revision:expected}=inventoryRequest.parse(input);
-  if(!allowed(user,action,original))return error(403);
-  if(expected!==revision)return error(409);
-  let state;
-  try{state=mutate(original,action,user.name+' ('+user.username+')',undefined,undefined,user.id);}
-  catch(e){return error(400,e instanceof Error?e.message:undefined);}
-  Object.assign(state.events[0],{actorId:user.id,labs:actionLabs(action,original)});
-  if(action.type==='request')state.requests[0].authorId=user.id;
-  if(action.type==='transfer'||action.type==='approveRequest')state.transfers[0].actorId=user.id;
-  if('transfer' in action)state.transfers.find(t=>t.id===action.transfer).notes.at(-1).actorId=user.id;
-  trackMinimum(original,state);
-  await rpc('save',{state,revision,uid:user.id,...(action.type==='lab'?{manager:action.manager,lab:action.lab}:{})});
-  return json({state:visibleState(state,user),revision:revision+1});
+  return await saveInventory(rpc,{user,state:original,revision},action,expected);
  }catch(e){
   if(e instanceof Response)return e;
   if(e instanceof z.ZodError||e instanceof SyntaxError)return error(400);
   return error(503,'Falha na conexão com a demonstração.');
  }
+}
+
+// A stock key is local to one lab. A transfer also owns its workflow,
+// including partial receipts that may change no physical balance.
+type Action=z.infer<typeof inventoryRequest>['action'];
+type WriteScope={stock:[number,string][];transfer?:string};
+function inventoryView(state:any,user:any){
+ const view=visibleState(state,user);
+ return {...view,events:view.events.map(({writeScope,...event}:any)=>event)};
+}
+function scopeOf(action:Action,state:any):WriteScope|null{
+ if(action.type==='movement')return {stock:[[action.lab,action.product]]};
+ if(action.type==='transfer')return {stock:action.items.map(i=>[action.from,i.product])};
+ if('transfer' in action){
+  const t=state.transfers.find((item:any)=>item.id===action.transfer);
+  if(t)return {transfer:t.id,stock:t.items.flatMap((i:any)=>[[t.from,i.product],[t.to,i.product]])};
+ }
+ return null;
+}
+
+function independent(state:any,action:Action,expected:number,revision:number){
+ if(expected===revision)return true;
+ const count=revision-expected;
+ if(count<1||count>state.events.length)return false;
+ const scope=scopeOf(action,state);
+ if(!scope)return false;
+ const keys=new Set(scope.stock.map((key:any)=>JSON.stringify(key)));
+ // Only replay across a complete, consecutive history with known effects.
+ for(let i=0;i<count;i++){
+  const prior=state.events[i].writeScope;
+  if(prior?.revision!==revision-i||!Array.isArray(prior.stock))return false;
+  if(prior.transfer&&prior.transfer===scope.transfer)return false;
+  if(prior.stock.some((key:any)=>keys.has(JSON.stringify(key))))return false;
+ }
+ return true;
+}
+
+async function saveInventory(rpc:(op:string,data?:any)=>Promise<any>,snapshot:any,action:Action,expected:number){
+ const conflict=()=>error(409,'Outra operação atualizou os dados. Esta operação não foi registrada. Feche o formulário, confira os dados atualizados e tente novamente se necessário.');
+ const actor=snapshot.user.id;
+ for(let attempt=0;attempt<4;attempt++){
+  const {user,state:original,revision}=snapshot;
+  if(user.id!==actor||!allowed(user,action,original))return error(403);
+  if(!independent(original,action,expected,revision))return conflict();
+  let state;
+  try{state=mutate(original,action,user.name+' ('+user.username+')',undefined,undefined,user.id);}
+  catch(e){return error(400,e instanceof Error?e.message:undefined);}
+  const scope=scopeOf(action,original);
+  if(scope)state.events[0].writeScope={revision:revision+1,...scope};
+  Object.assign(state.events[0],{actorId:user.id,labs:actionLabs(action,original)});
+  if(action.type==='request')state.requests[0].authorId=user.id;
+  if(action.type==='transfer'||action.type==='approveRequest')state.transfers[0].actorId=user.id;
+  if('transfer' in action)state.transfers.find(t=>t.id===action.transfer).notes.at(-1).actorId=user.id;
+  trackMinimum(original,state);
+  try{
+   await rpc('save',{state,revision,uid:user.id,...(action.type==='lab'?{manager:action.manager,lab:action.lab}:{})});
+   return json({state:inventoryView(state,user),revision:revision+1});
+  }catch(e){
+   // Never retry timeouts or unknown outcomes. Only a rejected compare-and-swap is safe.
+   if(!(e instanceof Response))return error(503,'Não foi possível confirmar a gravação. Consulte o histórico antes de repetir a operação.');
+   if(e.status!==409||!scope)throw e;
+   snapshot=await rpc('load');
+   if(snapshot.revision<=revision)throw e;
+  }
+ }
+ return conflict();
 }
 export default {fetch:(req:Request,env:any)=>serve(req,(op:string,p:any)=>remote(env,op,p))};
 
